@@ -2401,8 +2401,6 @@ async function exportInteractive() {
       else if (!src.includes('Chart.js')) s.remove();
     });
 
-    const needle = 'try { tryRestore' + 'State(); }';
-    main.textContent = main.textContent.replace(needle, 'try { loadSnapshot(); } catch(e) { console.error(e); }');
     const ds = document.createElement('script');
     ds.textContent = 'window.__SNAP__=' + json + ';';
     main.before(ds);
@@ -2455,7 +2453,7 @@ function loadSnapshot() {
     card.previousElementSibling.style.display = 'none';
   }
 }
-try { tryRestoreState(); } catch(e) { console.warn('Falha ao restaurar dados salvos:', e); }
+try { if (window.__SNAP__) loadSnapshot(); else tryRestoreState(); } catch(e) { console.warn('Falha ao restaurar dados salvos:', e); }
 </script>
 </body>
 </html>
