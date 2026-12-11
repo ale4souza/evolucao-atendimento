@@ -606,6 +606,7 @@ footer{border-top:1px solid rgba(0,0,0,0.08);padding-top:20px;display:flex;justi
     <div style="display:flex;gap:10px">
       <button onclick="closePdfModal()" style="flex:1;padding:10px;border:0.5px solid rgba(0,0,0,0.15);border-radius:8px;background:#fff;font-size:13px;cursor:pointer;font-weight:500">Cancelar</button>
       <button onclick="generatePDF()" id="btnGerarPDF" style="flex:2;padding:10px;background:#00B37A;color:#fff;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:600">Gerar PDF</button>
+      <button onclick="exportInteractive()" id="btnGerarHTML" style="flex:2;padding:10px;background:#185FA5;color:#fff;border:none;border-radius:8px;font-size:13px;cursor:pointer;font-weight:600">Gerar HTML interativo</button>
     </div>
   </div>
 </div>
@@ -721,6 +722,7 @@ function scheduleSaveState() {
 }
 
 function saveState() {
+  if (window.__SNAP__) return;
   try {
     if (!allRows || !allRows.length) return;
     const state = {
@@ -2348,7 +2350,111 @@ dzCSV.addEventListener('drop', e=>{
   const f = e.dataTransfer.files[0];
   if(f){ handleCSV({target:{files:[f]}}); }
 });
+// ── Exportar HTML interativo (snapshot com dados embutidos) ──
+function filterByPartner(rows, getName, parceiro) {
+  if (!rows) return null;
+  const n = normalizeName(parceiro), w = n.split(' ').filter(x => x.length > 3);
+  const sc = rows.map(r => ({ r, s: matchScoreGeneric(getName(r), n, w) })).filter(x => x.s > 0);
+  if (!sc.length) return null;
+  const best = Math.max(...sc.map(x => x.s));
+  return sc.filter(x => x.s === best).map(x => x.r);
+}
 
+async function exportInteractive() {
+  const btn = document.getElementById('btnGerarHTML');
+  btn.textContent = 'Gerando...'; btn.disabled = true;
+  try {
+    const parceiro = allRows[0]?.parceiro || document.getElementById('headerParceiro').textContent;
+    const clientName = document.getElementById('pdfClientName').value.trim() || parceiro;
+    const dateStr = document.getElementById('footerDate').textContent;
+
+    // só os dados DESTE parceiro vão para o arquivo
+    const snap = {
+      fileName: excelFileName, clientName, dateStr, logo: logoDataUrl,
+      anotacoes: document.getElementById('anotacoes').value,
+      mainData: allRows,
+      csvData: filterByPartner(csvData, r => r['Parceiro'], parceiro),
+      motivosData: filterByPartner(motivosData, r => r.parceiro, parceiro),
+      canaisData: filterByPartner(canaisData, r => r.parceiro, parceiro),
+    };
+    const json = JSON.stringify(snap).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+
+    // Chart.js embutido (funciona offline); se falhar, mantém o CDN
+    let chartSrc = null;
+    try {
+      const r = await fetch('https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js');
+      if (r.ok) chartSrc = (await r.text()).replace(/<\/script/gi, '<\\/script');
+    } catch (e) {}
+
+    const clone = document.documentElement.cloneNode(true);
+    clone.querySelector('title').textContent = `Relatório de Atendimento — ${clientName}`;
+    clone.querySelectorAll('link[rel=icon]').forEach(e => e.remove());
+    const st = document.createElement('style');
+    st.textContent = '.upload-grid,#restoreBanner,#pdfModal,#uploadInfoPopover,.header-actions button{display:none!important}';
+    clone.querySelector('head').appendChild(st);
+
+    let main = null;
+    clone.querySelectorAll('script').forEach(s => {
+      const src = s.getAttribute('src');
+      if (!src) { main = s; return; }
+      if (src.includes('Chart.js') && chartSrc) { s.removeAttribute('src'); s.textContent = chartSrc; }
+      else if (!src.includes('Chart.js')) s.remove();
+    });
+
+    const needle = 'try { tryRestore' + 'State(); }';
+    main.textContent = main.textContent.replace(needle, 'try { loadSnapshot(); } catch(e) { console.error(e); }');
+    const ds = document.createElement('script');
+    ds.textContent = 'window.__SNAP__=' + json + ';';
+    main.before(ds);
+
+    const html = '<!DOCTYPE html>\n' + clone.outerHTML;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `relatorio-${clientName.replace(/\s+/g,'-')}-${dateStr.replace(/\//g,'-')}.html`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    closePdfModal();
+  } catch (err) {
+    alert('Erro ao gerar HTML: ' + err.message); console.error(err);
+  } finally {
+    btn.textContent = 'Gerar HTML interativo'; btn.disabled = false;
+  }
+}
+
+// Roda só dentro do arquivo exportado
+function loadSnapshot() {
+  const s = window.__SNAP__;
+  if (!s) return;
+  excelFileName = s.fileName;
+  csvData = s.csvData;
+  canaisData = s.canaisData;
+  motivosData = s.motivosData
+    ? s.motivosData.map(r => ({ ...r, dataCancelamento: r.dataCancelamento ? new Date(r.dataCancelamento) : null }))
+    : null;
+
+  renderDashboard(s.mainData, s.fileName);
+
+  document.getElementById('headerParceiro').textContent = s.clientName;
+  document.getElementById('headerSub').textContent = `${s.clientName} · Gerado em ${s.dateStr}`;
+  document.getElementById('footerLeft').textContent = `${s.clientName} · Relatório de Atendimento`;
+
+  if (s.logo) {
+    const img = document.createElement('img');
+    img.src = s.logo;
+    img.style.cssText = 'max-height:44px;max-width:180px;object-fit:contain;margin-bottom:12px;display:block';
+    document.querySelector('.header-left').prepend(img);
+  }
+
+  const ta = document.getElementById('anotacoes');
+  ta.value = s.anotacoes || '';
+  ta.readOnly = true;
+  if (!s.anotacoes.trim()) {
+    const card = ta.closest('.insights-card');
+    card.style.display = 'none';
+    card.previousElementSibling.style.display = 'none';
+  }
+}
 try { tryRestoreState(); } catch(e) { console.warn('Falha ao restaurar dados salvos:', e); }
 </script>
 </body>
