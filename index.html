@@ -708,6 +708,22 @@ function taxaBar(rec, ate) {
   return `<div class="bar-wrap"><div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div><span class="bar-val">${pct}%</span></div>`;
 }
 
+function makeChart(el, cfg) {
+  // Se o Chart.js não carregou, avisa na tela em vez de quebrar o resto da página
+  if (typeof Chart === 'undefined') {
+    if (!document.getElementById('chartWarn')) {
+      const w = document.createElement('div');
+      w.id = 'chartWarn';
+      w.style.cssText = 'background:#FCEBEB;color:#A32D2D;padding:10px 16px;font-size:12px;text-align:center';
+      w.textContent = 'Os gráficos não puderam ser carregados (biblioteca Chart.js indisponível). Gere o arquivo novamente com internet.';
+      document.body.prepend(w);
+    }
+    return null;
+  }
+  try { return new Chart(el, cfg); }
+  catch (e) { console.error('Erro ao criar gráfico:', e); return null; }
+}
+
 function destroyChart(id) {
   if (charts[id]) { charts[id].destroy(); delete charts[id]; }
 }
@@ -891,7 +907,7 @@ function renderDashboard(data, fileName) {
   destroyChart('saude');
   const cSaudeEl = document.getElementById('cSaude');
   cSaudeEl.style.cursor = 'pointer';
-  charts.saude = new Chart(cSaudeEl, {
+  charts.saude = makeChart(cSaudeEl, {
     type:'bar',
     data:{
       labels: saudeKeys,
@@ -927,7 +943,7 @@ function renderDashboard(data, fileName) {
     .sort((a,b)=>(a.ateMes/a.recMes)-(b.ateMes/b.recMes))
     .slice(0,10);
   destroyChart('mensal');
-  charts.mensal = new Chart(document.getElementById('cMensal'), {
+  charts.mensal = makeChart(document.getElementById('cMensal'), {
     type:'bar',
     data:{labels:top10Mensal.map(short),datasets:[
       {label:'Recebidas',data:top10Mensal.map(d=>d.recMes),backgroundColor:'#99E8B8',borderRadius:4},
@@ -1263,7 +1279,7 @@ function renderMotivos(parceiroExcel) {
   destroyChart('mesesBase');
   const cMesesEl = document.getElementById('cMesesBase');
   cMesesEl.style.cursor = 'pointer';
-  charts.mesesBase = new Chart(cMesesEl, {
+  charts.mesesBase = makeChart(cMesesEl, {
     type: 'bar',
     data: {
       labels: MESES_BUCKETS.map(b => b.label),
@@ -1496,7 +1512,7 @@ function renderCanais(parceiroExcel) {
   const pctNaoOficial = row.pctNaoOficial !== null ? row.pctNaoOficial : (total ? naoOficial / total : 0);
 
   destroyChart('canais');
-  charts.canais = new Chart(document.getElementById('cCanais'), {
+  charts.canais = makeChart(document.getElementById('cCanais'), {
     type: 'doughnut',
     data: {
       labels: ['API Oficial', 'API Não Oficial'],
@@ -1672,7 +1688,7 @@ function renderCarteira(parceiroExcel) {
 
     // Gráfico trimestral
     destroyChart('trimestral');
-    charts.trimestral = new Chart(document.getElementById('cTrimestral'), {
+    charts.trimestral = makeChart(document.getElementById('cTrimestral'), {
       type: 'bar',
       data: {
         labels: extracted.map(m => m.mesLabel),
@@ -2381,10 +2397,19 @@ async function exportInteractive() {
 
     // Chart.js embutido (funciona offline); se falhar, mantém o CDN
     let chartSrc = null;
-    try {
-      const r = await fetch('https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js');
-      if (r.ok) chartSrc = (await r.text()).replace(/<\/script/gi, '<\\/script');
-    } catch (e) {}
+    const chartUrls = [
+      'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js',
+      'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js'
+    ];
+    for (const url of chartUrls) {
+      try {
+        const r = await fetch(url);
+        if (r.ok) { chartSrc = (await r.text()).replace(/<\/script/gi, '<\\/script'); break; }
+      } catch (e) {}
+    }
+    if (!chartSrc && !confirm('Não consegui embutir a biblioteca de gráficos no arquivo (sem acesso à internet ou bloqueio de rede).\n\nSe continuar, os gráficos só aparecerão quando quem abrir o arquivo estiver online.\n\nGerar mesmo assim?')) {
+      return;
+    }
 
     const clone = document.documentElement.cloneNode(true);
     clone.querySelector('title').textContent = `Relatório de Atendimento — ${clientName}`;
